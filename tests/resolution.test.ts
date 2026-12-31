@@ -171,3 +171,101 @@ test('unrelated histories require explicit direct mode instead of silently chang
   const graph=await analyze({repo:f.repo,base,head,repository:'https://github.com/example/project',mode:'direct'});assert.equal(graph.change.analysisBaseSha,base);assert.equal(graph.changes.length,1);
  }finally{rmSync(f.dir,{recursive:true,force:true});}
 });
+
+test('array and object workspace declarations preserve matching and exclusion behavior',async()=>{
+ for(const workspaces of [['./packages/*/','!packages/ignored'],{packages:['./packages/*/','!packages/ignored']}] ){
+  const result=await scanFiles({
+   'package.json':JSON.stringify({workspaces}),
+   'packages/ok/package.json':JSON.stringify({name:'@demo/ok',main:'src/index.js'}),
+   'packages/ok/src/index.ts':'export const value=1;',
+   'packages/ignored/package.json':JSON.stringify({name:'@demo/ignored'}),
+   'packages/ignored/index.ts':'export const value=2;',
+   'api.ts':"import '@demo/ok'; import '@demo/ignored';"
+  });
+  assert.deepEqual(result.edges,[{from:'file:api.ts',to:'file:packages/ok/src/index.ts',kind:'static',revision:'head'}]);
+  assert.deepEqual(result.warnings,[{code:'EXPECTED_EXTERNAL_IMPORT',path:'api.ts',revision:'head',detail:'External package is excluded from the local import graph: @demo/ignored'}]);
+ }
+});
+
+test('workspace discovery warnings precede import warnings and retain revision and paths',async()=>{
+ const files=new Map(Object.entries({
+  'package.json':JSON.stringify({workspaces:['packages/*',42,'packages/{a,b}','../escape']}),
+  'packages/one/package.json':'{"name":"dup"}',
+  'packages/two/package.json':'{"name":"dup"}',
+  'packages/three/package.json':'{"name":"dup"}',
+  'broken/package.json':'{',
+  'api.ts':"import 'dup'; import './missing';"
+ }));
+ for(const revision of ['base','head'] as const){
+  const result=await scan({files,paths:new Set(files.keys()),warnings:[]},revision,[''],Date.now()+60000);
+  assert.deepEqual(result.edges,[]);
+  assert.deepEqual(result.warnings,[
+   {code:'CONFIG_UNSUPPORTED',path:'broken/package.json',revision,detail:'Invalid package.json; package metadata was ignored'},
+   {code:'CONFIG_UNSUPPORTED',path:'package.json',revision,detail:'Unsupported workspace pattern: 42'},
+   {code:'CONFIG_UNSUPPORTED',path:'package.json',revision,detail:'Unsupported or oversized workspace pattern: packages/{a,b}'},
+   {code:'CONFIG_UNSUPPORTED',path:'package.json',revision,detail:'Unsupported or oversized workspace pattern: ../escape'},
+   {code:'CONFIG_UNSUPPORTED',path:'package.json',revision,detail:'Duplicate workspace package name is ambiguous: dup'},
+   {code:'UNRESOLVED_WORKSPACE_IMPORT',path:'api.ts',revision,detail:'Duplicate workspace package name is ambiguous: dup'},
+   {code:'EXPECTED_EXTERNAL_IMPORT',path:'api.ts',revision,detail:'External package is excluded from the local import graph: dup'},
+   {code:'UNRESOLVED_IMPORT',path:'api.ts',revision,detail:'Cannot resolve local import ./missing'}
+  ]);
+ }
+});
+
+test('invalid workspace declarations and oversized patterns remain visible',async()=>{
+ const cases:[unknown,string[]][]=[
+  [{packages:'packages/*'},['Workspace declarations must be a string array or an object with a packages array']],
+  [['packages/[ab]','x'.repeat(513),null],['Unsupported or oversized workspace pattern: packages/[ab]','Unsupported or oversized workspace pattern: '+'x'.repeat(513),'Unsupported workspace pattern: null']],
+  [Array(257).fill('packages/*'),['Workspace pattern count exceeds 256; workspace resolution was skipped']]
+ ];
+ for(const [workspaces,details] of cases){
+  const result=await scanFiles({'package.json':JSON.stringify({workspaces}),'packages/lib/package.json':'{"name":"lib"}','packages/lib/index.ts':'export const x=1;','api.ts':"import 'lib';"});
+  assert.deepEqual(result.edges,[]);
+  assert.deepEqual(result.warnings.map(w=>[w.code,w.path,w.revision,w.detail]),[
+   ...details.map(detail=>['CONFIG_UNSUPPORTED','package.json','head',detail]),
+   ['EXPECTED_EXTERNAL_IMPORT','api.ts','head','External package is excluded from the local import graph: lib']
+  ]);
+ }
+});
+
+test('exhausting the shared glob budget clears previously discovered and ambiguous workspaces',async()=>{
+ const deep='a/'.repeat(119)+'pkg',expensive='**/'.repeat(120)+'wanted';
+ const result=await scanFiles({
+  'package.json':JSON.stringify({workspaces:['packages/*',...Array(255).fill('!'+expensive)]}),
+  'packages/one/package.json':'{"name":"dup"}',
+  'packages/two/package.json':'{"name":"dup"}',
+  'packages/lib/package.json':'{"name":"lib"}',
+  [deep+'/package.json']:'{"name":"deep"}',
+  'packages/lib/index.ts':'export const x=1;',
+  'api.ts':"import 'dup'; import 'lib';"
+ });
+ assert.deepEqual(result.edges,[]);
+ assert.deepEqual(result.warnings.map(w=>[w.code,w.path,w.revision,w.detail]),[
+  ['CONFIG_UNSUPPORTED','package.json','head','Duplicate workspace package name is ambiguous: dup'],
+  ['CONFIG_UNSUPPORTED','package.json','head','Workspace glob matching exceeded its safety budget; workspace resolution was skipped'],
+  ['EXPECTED_EXTERNAL_IMPORT','api.ts','head','External package is excluded from the local import graph: dup'],
+  ['EXPECTED_EXTERNAL_IMPORT','api.ts','head','External package is excluded from the local import graph: lib']
+ ]);
+});
+
+test('workspace resolution uncertainty propagates to graph completeness across revisions',async()=>{
+ const f=fixture({'package.json':'{"workspaces":{"packages":["packages/*"]}}',
+  'packages/lib/package.json':'{"name":"lib"}','packages/lib/index.ts':'export const x=1;',
+  'api.ts':"import 'lib'; import 'missing';"});
+ try{
+  const base=git(f.repo,'rev-parse','HEAD');f.write({'packages/lib/index.ts':'export const x=2;'});const head=f.commit('change workspace target');
+  const clean=await analyze({repo:f.repo,base,head,repository:'https://github.com/example/project'});
+  assert.equal(clean.completeness.complete,true);
+  assert.deepEqual(clean.edges.map(e=>[e.from,e.to,e.kind,e.revision]),[
+   ['file:api.ts','file:packages/lib/index.ts','static','base'],['file:api.ts','file:packages/lib/index.ts','static','head']
+  ]);
+  f.write({'packages/other/package.json':'{"name":"lib"}'});const duplicate=f.commit('duplicate workspace name');
+  const uncertain=await analyze({repo:f.repo,base,head:duplicate,repository:'https://github.com/example/project'});
+  assert.equal(uncertain.completeness.complete,false);
+  assert.deepEqual(uncertain.warnings.filter(w=>w.revision==='head'&&w.code!=='EXPECTED_EXTERNAL_IMPORT').map(w=>[w.code,w.path,w.revision,w.detail]),[
+   ['CONFIG_UNSUPPORTED','package.json','head','Duplicate workspace package name is ambiguous: lib'],
+   ['UNRESOLVED_WORKSPACE_IMPORT','api.ts','head','Duplicate workspace package name is ambiguous: lib']
+  ]);
+  assert.ok(!uncertain.edges.some(e=>e.revision==='head'&&e.to==='file:packages/lib/index.ts'));
+ }finally{rmSync(f.dir,{recursive:true,force:true});}
+});

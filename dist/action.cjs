@@ -220042,7 +220042,7 @@ __export(action_exports, {
 module.exports = __toCommonJS(action_exports);
 var import_promises2 = require("node:fs/promises");
 var import_node_crypto2 = require("node:crypto");
-var import_node_path5 = __toESM(require("node:path"), 1);
+var import_node_path6 = __toESM(require("node:path"), 1);
 
 // src/git.ts
 var import_node_child_process = require("node:child_process");
@@ -220213,144 +220213,23 @@ var GitReader = class {
 // src/scan.ts
 var import_typescript = __toESM(require_typescript(), 1);
 var import_web_tree_sitter = __toESM(require_tree_sitter(), 1);
-var import_node_path = __toESM(require("node:path"), 1);
+var import_node_path2 = __toESM(require("node:path"), 1);
 var import_node_url = require("node:url");
-var js = /\.[cm]?[jt]sx?$/;
+
+// src/workspace-discovery.ts
+var import_node_path = require("node:path");
 var MAX_WORKSPACE_PATTERNS = 256;
 var MAX_WORKSPACE_PATTERN_LENGTH = 512;
 var MAX_WORKSPACE_PATH_LENGTH = 4096;
 var MAX_WORKSPACE_GLOB_WORK = 2e6;
-var MAX_EXPORTS_CONDITION_DEPTH = 64;
-var MAX_EXPORTS_CONDITION_NODES = 4096;
-var MAX_JS_AST_NODES = 1e5;
-function jsImports(source, file) {
-  const imports = [], warnings = [];
-  let sf;
-  try {
-    sf = import_typescript.default.createSourceFile(file, source, import_typescript.default.ScriptTarget.Latest, true);
-  } catch (error) {
-    if (error instanceof RangeError) return { imports, warnings: ["JavaScript parser resource limit reached; import graph may be incomplete"] };
-    throw error;
-  }
-  const diagnostics = sf.parseDiagnostics;
-  if (diagnostics?.length) warnings.push("Parse errors; import graph may be incomplete");
-  const pending = [sf];
-  let visited = 0;
-  while (pending.length) {
-    if (visited >= MAX_JS_AST_NODES) {
-      warnings.push("AST node limit reached; import graph may be incomplete");
-      break;
-    }
-    visited++;
-    const n = pending.pop();
-    if (import_typescript.default.isImportDeclaration(n) || import_typescript.default.isExportDeclaration(n)) {
-      if (n.moduleSpecifier && import_typescript.default.isStringLiteral(n.moduleSpecifier)) {
-        const typeOnly = import_typescript.default.isImportDeclaration(n) ? !!n.importClause?.isTypeOnly || !n.importClause?.name && !!n.importClause?.namedBindings && import_typescript.default.isNamedImports(n.importClause.namedBindings) && n.importClause.namedBindings.elements.length > 0 && n.importClause.namedBindings.elements.every((e) => e.isTypeOnly) : !!n.isTypeOnly || !!n.exportClause && import_typescript.default.isNamedExports(n.exportClause) && n.exportClause.elements.length > 0 && n.exportClause.elements.every((e) => e.isTypeOnly);
-        imports.push({ name: n.moduleSpecifier.text, kind: typeOnly ? "type-only" : "static" });
-      }
-    } else if (import_typescript.default.isImportEqualsDeclaration(n) && import_typescript.default.isExternalModuleReference(n.moduleReference)) {
-      const e = n.moduleReference.expression;
-      if (e && import_typescript.default.isStringLiteral(e)) imports.push({ name: e.text, kind: "require" });
-    } else if (import_typescript.default.isCallExpression(n) && (n.expression.kind === import_typescript.default.SyntaxKind.ImportKeyword || import_typescript.default.isIdentifier(n.expression) && n.expression.text === "require")) {
-      const arg = n.arguments[0];
-      if (arg && (import_typescript.default.isStringLiteral(arg) || import_typescript.default.isNoSubstitutionTemplateLiteral(arg))) imports.push({ name: arg.text, kind: n.expression.kind === import_typescript.default.SyntaxKind.ImportKeyword ? "dynamic-literal" : "require" });
-      else warnings.push("Dynamic import/require expression cannot be resolved");
-    }
-    const children = [];
-    import_typescript.default.forEachChild(n, (child) => {
-      children.push(child);
-    });
-    for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
-  }
-  return { imports, warnings };
-}
-var language;
-async function pythonParser() {
-  if (!language) language = (async () => {
-    const assets = typeof __dirname !== "undefined" ? __dirname : (0, import_node_url.fileURLToPath)(new URL("../node_modules/", ""));
-    const runtime = typeof __dirname !== "undefined" ? import_node_path.default.join(assets, "tree-sitter.wasm") : import_node_path.default.join(assets, "web-tree-sitter", "tree-sitter.wasm");
-    const grammar = typeof __dirname !== "undefined" ? import_node_path.default.join(assets, "tree-sitter-python.wasm") : import_node_path.default.join(assets, "tree-sitter-wasms", "out", "tree-sitter-python.wasm");
-    await import_web_tree_sitter.default.init({ locateFile: () => runtime });
-    return import_web_tree_sitter.default.Language.load(grammar);
-  })();
-  const lang = await language;
-  const parser = new import_web_tree_sitter.default();
-  parser.setLanguage(lang);
-  parser.setTimeoutMicros(5e5);
-  return parser;
-}
-async function pythonImports(source) {
-  const parser = await pythonParser();
-  const imports = [], warnings = [];
-  let tree;
-  try {
-    let visit2 = function(n) {
-      if (n.type === "import_statement") {
-        for (const c of n.namedChildren) {
-          if (c.type === "dotted_name") imports.push({ name: c.text, kind: "python" });
-          else if (c.type === "aliased_import") {
-            const name = c.childForFieldName("name");
-            if (name) imports.push({ name: name.text, kind: "python" });
-          }
-        }
-      } else if (n.type === "import_from_statement") {
-        const module2 = n.childForFieldName("module_name");
-        const members = [];
-        for (const c of n.namedChildren) {
-          if (c === module2 || c.id === module2?.id) continue;
-          if (c.type === "dotted_name") members.push(c.text);
-          else if (c.type === "aliased_import") {
-            const name = c.childForFieldName("name");
-            if (name) members.push(name.text);
-          } else if (c.type === "wildcard_import") warnings.push("Python wildcard imports cannot establish symbol relationships");
-        }
-        if (module2) imports.push({ name: module2.text, kind: "python", members });
-      } else if (n.type === "call") {
-        const fn = n.childForFieldName("function")?.text;
-        if (fn === "__import__" || fn === "importlib.import_module") warnings.push("Dynamic Python import not resolved");
-      }
-      for (const c of n.namedChildren) visit2(c);
-    };
-    var visit = visit2;
-    tree = parser.parse(source);
-    if (!tree) {
-      warnings.push("Python parse time limit exceeded");
-      return { imports, warnings };
-    }
-    if (tree.rootNode.hasError()) warnings.push("Python syntax error; graph may be incomplete");
-    visit2(tree.rootNode);
-    return { imports, warnings };
-  } finally {
-    tree?.delete();
-    parser.delete();
-  }
-}
-function candidates(base) {
-  const extension = import_node_path.default.posix.extname(base), stem = base.slice(0, -extension.length);
-  const substitutions = { ".js": [".ts", ".tsx", ".d.ts", ".js"], ".jsx": [".tsx", ".d.ts", ".jsx"], ".mjs": [".mts", ".d.mts", ".mjs"], ".cjs": [".cts", ".d.cts", ".cjs"] };
-  if (substitutions[extension]) return substitutions[extension].map((x) => stem + x);
-  if (extension) return [base];
-  return [base, ...[".ts", ".tsx", ".d.ts", ".js", ".jsx"].map((x) => base + x), ...[".ts", ".tsx", ".d.ts", ".js", ".jsx"].map((x) => base + "/index" + x)];
-}
-async function scan(snapshot, revision2, roots, deadline) {
-  const edges = [], warnings = [...snapshot.warnings];
-  const edgeSet = /* @__PURE__ */ new Set();
-  const warn = (code, p, detail) => warnings.push({ code, path: p, revision: revision2, detail });
-  const add = (from, to, kind) => {
-    const e = { from: nodeId(from), to: nodeId(to), kind, revision: revision2 };
-    const key = JSON.stringify(e);
-    if (!edgeSet.has(key)) {
-      edgeSet.add(key);
-      edges.push(e);
-    }
-  };
+function discoverWorkspaces(snapshot, warn) {
   const packageFiles = [...snapshot.files].filter(([p]) => p.endsWith("/package.json") || p === "package.json");
   const packageDirs = /* @__PURE__ */ new Map();
   for (const [p, text] of packageFiles) {
     try {
       const value = JSON.parse(text);
       if (!value || typeof value !== "object" || Array.isArray(value)) continue;
-      const dir = p === "package.json" ? "" : import_node_path.default.posix.dirname(p);
+      const dir = p === "package.json" ? "" : import_node_path.posix.dirname(p);
       packageDirs.set(dir, value);
     } catch {
       warn("CONFIG_UNSUPPORTED", p, "Invalid package.json; package metadata was ignored");
@@ -220458,14 +220337,144 @@ async function scan(snapshot, revision2, roots, deadline) {
     ambiguousWorkspaces.clear();
     warn("CONFIG_UNSUPPORTED", "package.json", "Workspace glob matching exceeded its safety budget; workspace resolution was skipped");
   }
+  return { packageDirs, workspaces, ambiguousWorkspaces };
+}
+
+// src/scan.ts
+var js = /\.[cm]?[jt]sx?$/;
+var MAX_EXPORTS_CONDITION_DEPTH = 64;
+var MAX_EXPORTS_CONDITION_NODES = 4096;
+var MAX_JS_AST_NODES = 1e5;
+function jsImports(source, file) {
+  const imports = [], warnings = [];
+  let sf;
+  try {
+    sf = import_typescript.default.createSourceFile(file, source, import_typescript.default.ScriptTarget.Latest, true);
+  } catch (error) {
+    if (error instanceof RangeError) return { imports, warnings: ["JavaScript parser resource limit reached; import graph may be incomplete"] };
+    throw error;
+  }
+  const diagnostics = sf.parseDiagnostics;
+  if (diagnostics?.length) warnings.push("Parse errors; import graph may be incomplete");
+  const pending = [sf];
+  let visited = 0;
+  while (pending.length) {
+    if (visited >= MAX_JS_AST_NODES) {
+      warnings.push("AST node limit reached; import graph may be incomplete");
+      break;
+    }
+    visited++;
+    const n = pending.pop();
+    if (import_typescript.default.isImportDeclaration(n) || import_typescript.default.isExportDeclaration(n)) {
+      if (n.moduleSpecifier && import_typescript.default.isStringLiteral(n.moduleSpecifier)) {
+        const typeOnly = import_typescript.default.isImportDeclaration(n) ? !!n.importClause?.isTypeOnly || !n.importClause?.name && !!n.importClause?.namedBindings && import_typescript.default.isNamedImports(n.importClause.namedBindings) && n.importClause.namedBindings.elements.length > 0 && n.importClause.namedBindings.elements.every((e) => e.isTypeOnly) : !!n.isTypeOnly || !!n.exportClause && import_typescript.default.isNamedExports(n.exportClause) && n.exportClause.elements.length > 0 && n.exportClause.elements.every((e) => e.isTypeOnly);
+        imports.push({ name: n.moduleSpecifier.text, kind: typeOnly ? "type-only" : "static" });
+      }
+    } else if (import_typescript.default.isImportEqualsDeclaration(n) && import_typescript.default.isExternalModuleReference(n.moduleReference)) {
+      const e = n.moduleReference.expression;
+      if (e && import_typescript.default.isStringLiteral(e)) imports.push({ name: e.text, kind: "require" });
+    } else if (import_typescript.default.isCallExpression(n) && (n.expression.kind === import_typescript.default.SyntaxKind.ImportKeyword || import_typescript.default.isIdentifier(n.expression) && n.expression.text === "require")) {
+      const arg = n.arguments[0];
+      if (arg && (import_typescript.default.isStringLiteral(arg) || import_typescript.default.isNoSubstitutionTemplateLiteral(arg))) imports.push({ name: arg.text, kind: n.expression.kind === import_typescript.default.SyntaxKind.ImportKeyword ? "dynamic-literal" : "require" });
+      else warnings.push("Dynamic import/require expression cannot be resolved");
+    }
+    const children = [];
+    import_typescript.default.forEachChild(n, (child) => {
+      children.push(child);
+    });
+    for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
+  }
+  return { imports, warnings };
+}
+var language;
+async function pythonParser() {
+  if (!language) language = (async () => {
+    const assets = typeof __dirname !== "undefined" ? __dirname : (0, import_node_url.fileURLToPath)(new URL("../node_modules/", ""));
+    const runtime = typeof __dirname !== "undefined" ? import_node_path2.default.join(assets, "tree-sitter.wasm") : import_node_path2.default.join(assets, "web-tree-sitter", "tree-sitter.wasm");
+    const grammar = typeof __dirname !== "undefined" ? import_node_path2.default.join(assets, "tree-sitter-python.wasm") : import_node_path2.default.join(assets, "tree-sitter-wasms", "out", "tree-sitter-python.wasm");
+    await import_web_tree_sitter.default.init({ locateFile: () => runtime });
+    return import_web_tree_sitter.default.Language.load(grammar);
+  })();
+  const lang = await language;
+  const parser = new import_web_tree_sitter.default();
+  parser.setLanguage(lang);
+  parser.setTimeoutMicros(5e5);
+  return parser;
+}
+async function pythonImports(source) {
+  const parser = await pythonParser();
+  const imports = [], warnings = [];
+  let tree;
+  try {
+    let visit2 = function(n) {
+      if (n.type === "import_statement") {
+        for (const c of n.namedChildren) {
+          if (c.type === "dotted_name") imports.push({ name: c.text, kind: "python" });
+          else if (c.type === "aliased_import") {
+            const name = c.childForFieldName("name");
+            if (name) imports.push({ name: name.text, kind: "python" });
+          }
+        }
+      } else if (n.type === "import_from_statement") {
+        const module2 = n.childForFieldName("module_name");
+        const members = [];
+        for (const c of n.namedChildren) {
+          if (c === module2 || c.id === module2?.id) continue;
+          if (c.type === "dotted_name") members.push(c.text);
+          else if (c.type === "aliased_import") {
+            const name = c.childForFieldName("name");
+            if (name) members.push(name.text);
+          } else if (c.type === "wildcard_import") warnings.push("Python wildcard imports cannot establish symbol relationships");
+        }
+        if (module2) imports.push({ name: module2.text, kind: "python", members });
+      } else if (n.type === "call") {
+        const fn = n.childForFieldName("function")?.text;
+        if (fn === "__import__" || fn === "importlib.import_module") warnings.push("Dynamic Python import not resolved");
+      }
+      for (const c of n.namedChildren) visit2(c);
+    };
+    var visit = visit2;
+    tree = parser.parse(source);
+    if (!tree) {
+      warnings.push("Python parse time limit exceeded");
+      return { imports, warnings };
+    }
+    if (tree.rootNode.hasError()) warnings.push("Python syntax error; graph may be incomplete");
+    visit2(tree.rootNode);
+    return { imports, warnings };
+  } finally {
+    tree?.delete();
+    parser.delete();
+  }
+}
+function candidates(base) {
+  const extension = import_node_path2.default.posix.extname(base), stem = base.slice(0, -extension.length);
+  const substitutions = { ".js": [".ts", ".tsx", ".d.ts", ".js"], ".jsx": [".tsx", ".d.ts", ".jsx"], ".mjs": [".mts", ".d.mts", ".mjs"], ".cjs": [".cts", ".d.cts", ".cjs"] };
+  if (substitutions[extension]) return substitutions[extension].map((x) => stem + x);
+  if (extension) return [base];
+  return [base, ...[".ts", ".tsx", ".d.ts", ".js", ".jsx"].map((x) => base + x), ...[".ts", ".tsx", ".d.ts", ".js", ".jsx"].map((x) => base + "/index" + x)];
+}
+async function scan(snapshot, revision2, roots, deadline) {
+  const edges = [], warnings = [...snapshot.warnings];
+  const edgeSet = /* @__PURE__ */ new Set();
+  const warn = (code, p, detail) => warnings.push({ code, path: p, revision: revision2, detail });
+  const add = (from, to, kind) => {
+    const e = { from: nodeId(from), to: nodeId(to), kind, revision: revision2 };
+    const key = JSON.stringify(e);
+    if (!edgeSet.has(key)) {
+      edgeSet.add(key);
+      edges.push(e);
+    }
+  };
+  const { packageDirs, workspaces, ambiguousWorkspaces } = discoverWorkspaces(snapshot, warn);
   const configCache = /* @__PURE__ */ new Map();
   const resolvingConfigs = /* @__PURE__ */ new Set();
   const configFileFor = (from) => {
-    let dir = import_node_path.default.posix.dirname(from);
+    let dir = import_node_path2.default.posix.dirname(from);
     while (dir !== ".") {
       const candidate = dir + "/tsconfig.json";
       if (snapshot.files.has(candidate)) return candidate;
-      const parent = import_node_path.default.posix.dirname(dir);
+      const parent = import_node_path2.default.posix.dirname(dir);
       if (parent === dir) break;
       dir = parent;
     }
@@ -220491,7 +220500,7 @@ async function scan(snapshot, revision2, roots, deadline) {
           warn("CONFIG_UNSUPPORTED", file, "External TypeScript extends is not followed: " + parent);
           continue;
         }
-        const base = import_node_path.default.posix.normalize(import_node_path.default.posix.join(import_node_path.default.posix.dirname(file), parent));
+        const base = import_node_path2.default.posix.normalize(import_node_path2.default.posix.join(import_node_path2.default.posix.dirname(file), parent));
         if (!safePath(base)) {
           warn("CONFIG_UNSUPPORTED", file, "Unsafe TypeScript extends path ignored");
           continue;
@@ -220507,13 +220516,13 @@ async function scan(snapshot, revision2, roots, deadline) {
       if (options !== void 0 && (!options || typeof options !== "object" || Array.isArray(options))) warn("CONFIG_UNSUPPORTED", file, "compilerOptions must be an object");
       else if (options && typeof options === "object") {
         const compiler = options;
-        let ruleBase = result.baseUrl ?? import_node_path.default.posix.dirname(file);
+        let ruleBase = result.baseUrl ?? import_node_path2.default.posix.dirname(file);
         if (typeof compiler.baseUrl === "string") {
-          const next = import_node_path.default.posix.normalize(import_node_path.default.posix.join(import_node_path.default.posix.dirname(file), compiler.baseUrl));
+          const next = import_node_path2.default.posix.normalize(import_node_path2.default.posix.join(import_node_path2.default.posix.dirname(file), compiler.baseUrl));
           if (next === "" || next === ".") result.baseUrl = "";
           else if (safePath(next)) result.baseUrl = next;
           else warn("CONFIG_UNSUPPORTED", file, "Unsafe baseUrl ignored");
-          ruleBase = result.baseUrl ?? import_node_path.default.posix.dirname(file);
+          ruleBase = result.baseUrl ?? import_node_path2.default.posix.dirname(file);
         }
         if (compiler.paths !== void 0) {
           result.rules = [];
@@ -220523,7 +220532,7 @@ async function scan(snapshot, revision2, roots, deadline) {
               warn("CONFIG_UNSUPPORTED", file, "Unsupported paths rule: " + pattern);
               continue;
             }
-            const values = value.map((v) => import_node_path.default.posix.normalize(import_node_path.default.posix.join(ruleBase, v))).filter(safePath);
+            const values = value.map((v) => import_node_path2.default.posix.normalize(import_node_path2.default.posix.join(ruleBase, v))).filter(safePath);
             result.rules = result.rules.filter((rule) => rule.pattern !== pattern);
             result.rules.push({ pattern, values, base: ruleBase });
           }
@@ -220602,7 +220611,7 @@ async function scan(snapshot, revision2, roots, deadline) {
       target = "./" + target;
     }
     if (!target || !target.startsWith("./") || target.includes("\\")) return;
-    const relative = import_node_path.default.posix.normalize(import_node_path.default.posix.join(dir, target.slice(2)));
+    const relative = import_node_path2.default.posix.normalize(import_node_path2.default.posix.join(dir, target.slice(2)));
     return safePath(relative) ? relative : void 0;
   };
   const resolvePackagePath = (dir, manifest, subpath, kind) => {
@@ -220643,7 +220652,7 @@ async function scan(snapshot, revision2, roots, deadline) {
     const bases = [];
     let local = spec.startsWith(".");
     let alias = false;
-    if (local) bases.push(import_node_path.default.posix.join(import_node_path.default.posix.dirname(from), spec));
+    if (local) bases.push(import_node_path2.default.posix.join(import_node_path2.default.posix.dirname(from), spec));
     else {
       const matches2 = [];
       for (const rule2 of config.rules) {
@@ -220659,7 +220668,7 @@ async function scan(snapshot, revision2, roots, deadline) {
         const middle = suffix === void 0 ? "" : spec.slice(prefix.length, spec.length - suffix.length);
         for (const target of rule.values) bases.push(target.replace("*", middle));
       }
-      if (config.baseUrl !== void 0) bases.push(import_node_path.default.posix.join(config.baseUrl, spec));
+      if (config.baseUrl !== void 0) bases.push(import_node_path2.default.posix.join(config.baseUrl, spec));
     }
     for (const b of bases) {
       if (!safePath(b) && b !== ".") continue;
@@ -220684,10 +220693,10 @@ async function scan(snapshot, revision2, roots, deadline) {
     const name = imp.name.slice(rel).replaceAll(".", "/");
     let bases;
     if (rel) {
-      let dir = import_node_path.default.posix.dirname(from);
-      for (let i = 1; i < rel; i++) dir = import_node_path.default.posix.dirname(dir);
-      bases = [import_node_path.default.posix.join(dir, name)];
-    } else bases = pythonRoots.map((root) => import_node_path.default.posix.join(root, name));
+      let dir = import_node_path2.default.posix.dirname(from);
+      for (let i = 1; i < rel; i++) dir = import_node_path2.default.posix.dirname(dir);
+      bases = [import_node_path2.default.posix.join(dir, name)];
+    } else bases = pythonRoots.map((root) => import_node_path2.default.posix.join(root, name));
     const found = [];
     let matchedBases = 0;
     for (const b of new Set(bases)) {
@@ -220712,11 +220721,11 @@ async function scan(snapshot, revision2, roots, deadline) {
       return [];
     }
     for (const p of [...found]) {
-      let dir = import_node_path.default.posix.dirname(p);
+      let dir = import_node_path2.default.posix.dirname(p);
       while (dir !== ".") {
         const init2 = dir + "/__init__.py";
         if (snapshot.files.has(init2)) found.push(init2);
-        dir = import_node_path.default.posix.dirname(dir);
+        dir = import_node_path2.default.posix.dirname(dir);
       }
     }
     return [...new Set(found)];
@@ -220862,7 +220871,7 @@ function compileOwners(files) {
 }
 
 // src/analyze.ts
-var import_node_path2 = __toESM(require("node:path"), 1);
+var import_node_path3 = __toESM(require("node:path"), 1);
 async function analyze(options) {
   const limits = { ...defaultLimits, ...options.limits };
   for (const [key, value] of Object.entries(limits)) if (!Number.isSafeInteger(value) || value < 1 || value > defaultLimits[key]) throw new Error("Limits must be positive integers at or below trusted defaults");
@@ -220940,11 +220949,11 @@ async function analyze(options) {
   for (const revision2 of ["base", "head"]) {
     for (const p of snapshots[revision2].files.keys()) if (testFile(p)) {
       for (const t of targets) {
-        const ext = import_node_path2.default.posix.extname(t), stem = import_node_path2.default.posix.basename(t, ext);
-        const dir = import_node_path2.default.posix.dirname(t);
-        const parent = import_node_path2.default.posix.dirname(dir);
+        const ext = import_node_path3.default.posix.extname(t), stem = import_node_path3.default.posix.basename(t, ext);
+        const dir = import_node_path3.default.posix.dirname(t);
+        const parent = import_node_path3.default.posix.dirname(dir);
         const testExtensions = [".ts", ".tsx"].includes(ext) ? [".ts", ".tsx"] : [".js", ".jsx"].includes(ext) ? [".js", ".jsx"] : [ext];
-        const candidatePaths = [...testExtensions.flatMap((testExt) => [dir + "/" + stem + ".test" + testExt, dir + "/" + stem + ".spec" + testExt, dir + "/__tests__/" + stem + ".test" + testExt, parent + "/tests/" + stem + ".test" + testExt]), dir + "/test_" + stem + ".py", parent + "/tests/test_" + stem + ".py", dir + "/" + stem + "_test.py"].map((p2) => import_node_path2.default.posix.normalize(p2));
+        const candidatePaths = [...testExtensions.flatMap((testExt) => [dir + "/" + stem + ".test" + testExt, dir + "/" + stem + ".spec" + testExt, dir + "/__tests__/" + stem + ".test" + testExt, parent + "/tests/" + stem + ".test" + testExt]), dir + "/test_" + stem + ".py", parent + "/tests/test_" + stem + ".py", dir + "/" + stem + "_test.py"].map((p2) => import_node_path3.default.posix.normalize(p2));
         if (candidatePaths.includes(p)) relate(p, "Naming convention for " + t + " (" + revision2 + ")");
       }
     }
@@ -220974,11 +220983,11 @@ async function analyze(options) {
 
 // src/render.ts
 var import_promises = require("node:fs/promises");
-var import_node_path4 = __toESM(require("node:path"), 1);
+var import_node_path5 = __toESM(require("node:path"), 1);
 
 // src/viewer.ts
 var import_node_crypto = require("node:crypto");
-var import_node_path3 = __toESM(require("node:path"), 1);
+var import_node_path4 = __toESM(require("node:path"), 1);
 
 // src/viewer-style.ts
 var viewerStyle = `
@@ -221084,7 +221093,7 @@ function svg(graph) {
     return '<path d="' + d + '" data-from="' + escapeHTML(e.from) + '" data-to="' + escapeHTML(e.to) + '" stroke="' + (e.revision === "base" ? "#8491a3" : "#526b8a") + '" stroke-width="1.4" fill="none" marker-end="url(#arrow)"/>';
   }).join("");
   const boxes = nodes.map((n) => {
-    const p = positions.get(n.id), base = import_node_path3.default.posix.basename(n.path), dir = import_node_path3.default.posix.dirname(n.path);
+    const p = positions.get(n.id), base = import_node_path4.default.posix.basename(n.path), dir = import_node_path4.default.posix.dirname(n.path);
     return '<g class="graph-node" data-node="' + escapeHTML(n.id) + '" data-role="' + primaryRole(n) + '" tabindex="0" role="button" aria-label="' + escapeHTML("Inspect " + n.path) + '" aria-pressed="false"><title>' + escapeHTML(n.path + " \xB7 " + n.roles.join(", ")) + '</title><rect x="' + p.x + '" y="' + (p.y - 26) + '" width="300" height="59" rx="8" fill="#f8fafc" stroke="' + (primaryRole(n) === "changed" ? "#d1ad60" : primaryRole(n) === "test" ? "#a9bad1" : "#dbe2ea") + '"/><text x="' + (p.x + 14) + '" y="' + (p.y - 4) + '" fill="#1f2937" font-family="Cascadia Code,Consolas,monospace" font-size="13">' + escapeHTML(short(base, 32)) + '</text><text x="' + (p.x + 14) + '" y="' + (p.y + 17) + '" fill="#657487" font-family="Inter,Segoe UI,system-ui,sans-serif" font-size="11">' + escapeHTML(short(dir === "." ? "Repository root" : dir, 43)) + "</text></g>";
   }).join("");
   return '<svg id="map-svg" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="Importers point to dependencies. ' + nodes.length + " of " + graph.nodes.length + ' candidates drawn; selecting a file focuses its neighborhood." viewBox="0 0 1080 ' + height + '"><defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#657487"/></marker></defs>' + headings + edges + boxes + "</svg>";
@@ -221133,7 +221142,7 @@ function html(graph) {
   };
   let previousGroup = "";
   const rows = graph.nodes.map((n) => {
-    const base = import_node_path3.default.posix.basename(n.path), dir = import_node_path3.default.posix.dirname(n.path), group = groupFor(n.path), status = changeStatus(n), links = n.revisions.map((revision2) => ({ revision: revision2, label: revision2 === "base" ? "Base source \u2197" : "Head source \u2197", href: sourceLink(graph, n, revision2) }));
+    const base = import_node_path4.default.posix.basename(n.path), dir = import_node_path4.default.posix.dirname(n.path), group = groupFor(n.path), status = changeStatus(n), links = n.revisions.map((revision2) => ({ revision: revision2, label: revision2 === "base" ? "Base source \u2197" : "Head source \u2197", href: sourceLink(graph, n, revision2) }));
     const heading = group === previousGroup ? "" : '<li class="file-group-heading" data-package="' + escapeHTML(group) + '" aria-hidden="true">' + escapeHTML(group) + "</li>";
     previousGroup = group;
     return heading + '<li class="file-row" data-path="' + escapeHTML(n.path) + '" data-package="' + escapeHTML(group) + '" data-roles="' + n.roles.join(",") + '" data-revisions="' + n.revisions.join(",") + '" data-owners="' + escapeHTML(n.owners.join(",")) + '" data-change="' + escapeHTML(status) + '" data-relations="' + escapeHTML(JSON.stringify(relations(n))) + '" data-reasons="' + escapeHTML(JSON.stringify(n.testReasons)) + '" data-chains="' + escapeHTML(JSON.stringify(chains(n))) + '" data-dependents="' + escapeHTML(JSON.stringify(dependents(n))) + '" data-links="' + escapeHTML(JSON.stringify(links)) + '"><div class="file-main"><button type="button" aria-label="' + escapeHTML(n.path) + '" aria-pressed="false"><span class="basename">' + escapeHTML(base) + '</span></button><span class="directory">' + escapeHTML(dir === "." ? "Repository root" : dir) + '</span></div><div class="row-meta">' + n.roles.map(badge).join("") + '<span class="badge change-status">' + escapeHTML(status) + '</span><a class="row-link" href="' + escapeHTML(links.at(-1).href) + '" aria-label="' + escapeHTML("Open " + (links.at(-1).revision === "head" ? "head" : "base") + " source for " + n.path) + '" rel="noreferrer">' + (links.at(-1).revision === "head" ? "Head" : "Base") + " \u2197</a></div></li>";
@@ -221162,22 +221171,22 @@ function summary(graph) {
   return "## PatchRipple static impact map\n\n" + (graph.completeness.complete ? "Complete within supported syntax." : "**Incomplete analysis: inspect warnings.**") + "\n\n" + graph.changes.length + " changes; " + graph.nodes.length + " candidates; " + graph.warnings.length + " warnings. Static candidates are not runtime or safety proof.\n\n<pre>" + escapeHTML(graph.nodes.slice(0, 30).map((n) => n.path + " [" + n.roles.join(",") + "]").join("\n")) + "</pre>\n\nBase: " + graph.change.analysisBaseSha + "\nHead: " + graph.change.headSha + "\n";
 }
 async function canonicalTarget(target) {
-  let parent = import_node_path4.default.resolve(target), tail = [];
+  let parent = import_node_path5.default.resolve(target), tail = [];
   while (true) {
     try {
-      return import_node_path4.default.join(await (0, import_promises.realpath)(parent), ...tail.reverse());
+      return import_node_path5.default.join(await (0, import_promises.realpath)(parent), ...tail.reverse());
     } catch (e) {
       if (e.code !== "ENOENT") throw e;
-      const next = import_node_path4.default.dirname(parent);
+      const next = import_node_path5.default.dirname(parent);
       if (next === parent) throw e;
-      tail.push(import_node_path4.default.basename(parent));
+      tail.push(import_node_path5.default.basename(parent));
       parent = next;
     }
   }
 }
 function outputIsOutsideRepository(root, target) {
-  const relative = import_node_path4.default.relative(root, target);
-  return relative === ".." || relative.startsWith(".." + import_node_path4.default.sep) || import_node_path4.default.isAbsolute(relative);
+  const relative = import_node_path5.default.relative(root, target);
+  return relative === ".." || relative.startsWith(".." + import_node_path5.default.sep) || import_node_path5.default.isAbsolute(relative);
 }
 async function writeBundle(graph, out2, repo, generatedAt = (/* @__PURE__ */ new Date()).toISOString()) {
   validateGraph(graph);
@@ -221191,7 +221200,7 @@ async function writeBundle(graph, out2, repo, generatedAt = (/* @__PURE__ */ new
   }
   await (0, import_promises.mkdir)(target, { recursive: true });
   const outputs = { "graph.json": JSON.stringify(graph, null, 2) + "\n", "index.html": html(graph), "graph.svg": svg(graph), "metadata.json": JSON.stringify({ generatedAt, tool: "PatchRipple", version: "0.1.0", completeness: graph.completeness }, null, 2) + "\n" };
-  for (const [name, contents] of Object.entries(outputs)) await (0, import_promises.writeFile)(import_node_path4.default.join(target, name), contents, { flag: "wx" });
+  for (const [name, contents] of Object.entries(outputs)) await (0, import_promises.writeFile)(import_node_path5.default.join(target, name), contents, { flag: "wx" });
 }
 
 // src/action.ts
@@ -221203,8 +221212,8 @@ async function runAction(env = process.env) {
   if (typeof base !== "string" || typeof head !== "string") throw new Error("Provide base and head commit SHAs or a pull_request event");
   if (!/^[a-f0-9]{40,64}$/.test(base) || !/^[a-f0-9]{40,64}$/.test(head)) throw new Error("Action base/head must be full commit SHAs");
   const repository = input("repository") || (env.GITHUB_REPOSITORY ? "https://github.com/" + env.GITHUB_REPOSITORY : "");
-  const repo = import_node_path5.default.resolve(input("repo") || env.GITHUB_WORKSPACE || ".");
-  const out2 = import_node_path5.default.resolve(input("out") || import_node_path5.default.join(env.RUNNER_TEMP || import_node_path5.default.dirname(repo), "patchripple-" + (0, import_node_crypto2.randomUUID)()));
+  const repo = import_node_path6.default.resolve(input("repo") || env.GITHUB_WORKSPACE || ".");
+  const out2 = import_node_path6.default.resolve(input("out") || import_node_path6.default.join(env.RUNNER_TEMP || import_node_path6.default.dirname(repo), "patchripple-" + (0, import_node_crypto2.randomUUID)()));
   const limits = {};
   for (const [name, key] of [["max-nodes", "maxNodes"], ["max-files", "maxFiles"], ["max-depth", "maxDepth"], ["timeout-ms", "timeoutMs"]]) if (input(name)) limits[key] = Number(input(name));
   const graph = await analyze({ repo, base, head, repository, limits, pullRequest: Number.isSafeInteger(pr?.number) ? pr.number : void 0, pythonRoots: input("python-roots") ? input("python-roots").split(",").map((x) => x === "." ? "" : x) : void 0 });
